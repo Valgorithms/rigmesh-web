@@ -42,59 +42,65 @@ final class WsFrameCodec
     public static function decodeFrames(string &$buffer, int $maxFrameBytes = self::MAX_CLIENT_WS_FRAME_BYTES): array
     {
         $frames = [];
-        while (true) {
-            $bufLen = strlen($buffer);
-            if ($bufLen < 2) {
-                break;
-            }
-            $b0 = ord($buffer[0]);
-            $b1 = ord($buffer[1]);
+        $bufLen = strlen($buffer);
+        $cursor = 0;
+
+        while ($bufLen - $cursor >= 2) {
+            $b0 = ord($buffer[$cursor]);
+            $b1 = ord($buffer[$cursor + 1]);
             $opcode = $b0 & 0x0F;
             $masked = ($b1 & 0x80) !== 0;
             $len = $b1 & 0x7F;
-            $offset = 2;
+            $headerLen = 2;
 
             if ($len === 126) {
-                if ($bufLen < 4) {
+                if ($bufLen - $cursor < 4) {
                     break;
                 }
                 /** @var array{len: int} $u */
-                $u = unpack('nlen', substr($buffer, 2, 2));
+                $u = unpack('nlen', $buffer, $cursor + 2);
                 $len = (int) $u['len'];
-                $offset = 4;
+                $headerLen = 4;
             } elseif ($len === 127) {
-                if ($bufLen < 10) {
+                if ($bufLen - $cursor < 10) {
                     break;
                 }
                 /** @var array{len: int} $u */
-                $u = unpack('Jlen', substr($buffer, 2, 8));
+                $u = unpack('Jlen', $buffer, $cursor + 2);
                 $len = (int) $u['len'];
-                $offset = 10;
+                $headerLen = 10;
             }
 
             if ($len < 0 || $len > $maxFrameBytes) {
+                if ($cursor > 0) {
+                    $buffer = substr($buffer, $cursor);
+                }
                 throw new RuntimeException('WebSocket client frame exceeds maximum allowed size.');
             }
 
             $maskKey = '';
             if ($masked) {
-                if ($bufLen < $offset + 4) {
+                if ($bufLen - $cursor < $headerLen + 4) {
                     break;
                 }
-                $maskKey = substr($buffer, $offset, 4);
-                $offset += 4;
+                $maskKey = substr($buffer, $cursor + $headerLen, 4);
+                $headerLen += 4;
             }
-            if ($bufLen < $offset + $len) {
+            if ($bufLen - $cursor < $headerLen + $len) {
                 break;
             }
 
-            $payload = substr($buffer, $offset, $len);
+            $payload = substr($buffer, $cursor + $headerLen, $len);
             if ($masked && $len > 0) {
-                $payload ^= substr(str_repeat($maskKey, (int) (($len + 3) / 4)), 0, $len);
+                $payload ^= substr(str_repeat($maskKey, ($len + 3) >> 2), 0, $len);
             }
 
-            $buffer = substr($buffer, $offset + $len);
+            $cursor += $headerLen + $len;
             $frames[] = ['opcode' => $opcode, 'payload' => $payload];
+        }
+
+        if ($cursor > 0) {
+            $buffer = $cursor >= $bufLen ? '' : substr($buffer, $cursor);
         }
 
         return $frames;
